@@ -427,7 +427,6 @@
         formData.append('Type', data.type || 'review');
         formData.append('ReviewID', data.reviewId || '');
         formData.append('Reply', data.replyText || '');
-        formData.append('Date', new Date().toISOString());
 
         const response = await fetch(SHEET_MONKEY_URL, { method: 'POST', body: formData });
 
@@ -516,7 +515,12 @@
         applyFiltersAndSort();
 
         const note = document.getElementById('syncNote');
-        note.textContent = 'Reviews loaded from Google Sheets.';
+        const attached = reviews.reduce((n, r) => n + r.replies.length, 0);
+        const outdated = sheetReviews.length > 0 && sheetReviews.every(row => !('type' in row));
+
+        note.textContent = outdated
+          ? 'Reviews loaded, but the Google Apps Script is not updated yet (replies are not included).'
+          : `Reviews loaded from Google Sheets: ${reviews.length} reviews, ${attached} of ${replyRows.length} replies matched.`;
         note.classList.remove('error');
       } catch (error) {
         console.error('Could not load reviews:', error);
@@ -988,7 +992,7 @@
           button.textContent = 'Post';
 
           if (!result.success) {
-            errorEl.textContent = 'The reply could not be saved. Please try again.';
+            errorEl.textContent = `The reply could not be saved (${result.error || 'unknown error'}). Please try again.`;
             errorEl.classList.add('show');
             showToast('Could not save the reply.', true);
             return;
@@ -1123,7 +1127,7 @@
       if (!result.success) {
         submitButton.disabled = false;
         submitButton.textContent = 'Post review';
-        showToast('The review could not be saved. Please try again.', true);
+        showToast(`The review could not be saved (${result.error || 'unknown error'}).`, true);
         return;
       }
 
