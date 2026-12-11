@@ -223,8 +223,8 @@
       'https://script.google.com/macros/s/AKfycbyNzA0_oi4HCRnXyyqPcbAF8YaU6OPIxgjlWjWUM1xyzPCUZxo_VfzLYMXcFVsrkfiYAw/exec';
     const LOCAL_REVIEWS_KEY = 'angel_mc_reviews_v3';
     const LIKES_KEY = 'angel_mc_likes_v1';
-    // Lipeste aici URL-ul aplicatiei web din Google Apps Script (vezi instructiunile)
-    const LIKES_API_URL = 'PASTE_YOUR_LIKES_WEB_APP_URL_HERE';
+    // Like-urile folosesc acelasi Google Apps Script ca recenziile (acelasi URL)
+    const LIKES_API_URL = REVIEWS_READ_URL;
     const demoReviews = [];
 
     let reviews = [];
@@ -365,14 +365,46 @@
       applyServerLikes(list);
     }
 
+    let pendingLikes = 0;
+
+    function likesUrl(extra) {
+      return LIKES_API_URL + (LIKES_API_URL.includes('?') ? '&' : '?') + extra;
+    }
+
+    async function fetchServerLikes() {
+      const response = await fetch(likesUrl('action=likes'), { method: 'GET', cache: 'no-store' });
+      if (!response.ok) throw new Error(`Likes server returned ${response.status}`);
+      const data = await response.json();
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        throw new Error('Invalid likes data (Apps Script not updated?)');
+      }
+      return data;
+    }
+
+    function setLikeCountInDom(key, count) {
+      const selector = key.includes('::')
+        ? `[data-reply-like="${CSS.escape(key)}"]`
+        : `[data-like="${CSS.escape(key)}"]`;
+      const button = document.querySelector(selector);
+      if (!button) return;
+      const el = button.querySelector('.like-count');
+      if (el) el.textContent = count;
+    }
+
+    // actualizeaza numerele din pagina, fara sa redeseneze lista
+    function syncLikeCountsInDom() {
+      reviews.forEach(review => {
+        setLikeCountInDom(String(review.id), Number(review.likes || 0));
+        (review.replies || []).forEach((reply, i) => {
+          setLikeCountInDom(`${review.id}::${i}`, Number(reply.likes || 0));
+        });
+      });
+    }
+
     async function loadServerLikes() {
       if (!likesApiEnabled()) return;
       try {
-        const response = await fetch(LIKES_API_URL, { method: 'GET', cache: 'no-store' });
-        if (!response.ok) throw new Error(`Likes server returned ${response.status}`);
-        const data = await response.json();
-        if (!data || typeof data !== 'object') throw new Error('Invalid likes data');
-        serverLikes = data;
+        serverLikes = await fetchServerLikes();
         serverLikesLoaded = true;
         applyAllLikes(reviews);
         applyFiltersAndSort();
@@ -381,15 +413,52 @@
       }
     }
 
-    function sendLike(key, delta) {
+    // reimprospatare periodica: like-urile altor vizitatori se aduna si apar singure
+    async function refreshLikesInPlace() {
+      if (!likesApiEnabled() || pendingLikes > 0 || document.hidden) return;
+      try {
+        const data = await fetchServerLikes();
+        if (pendingLikes > 0) return;
+        serverLikes = data;
+        serverLikesLoaded = true;
+        applyServerLikes(reviews);
+        syncLikeCountsInDom();
+      } catch (error) {
+        console.warn('Could not refresh likes.', error);
+      }
+    }
+
+    async function sendLike(key, delta) {
       serverLikes[key] = Math.max(0, Number(serverLikes[key] || 0) + delta);
       if (!likesApiEnabled()) return;
-      fetch(LIKES_API_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ key: key, delta: delta })
-      }).catch(error => console.warn('Could not send like.', error));
+
+      pendingLikes++;
+      try {
+        const response = await fetch(LIKES_API_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'like', key: key, delta: delta })
+        });
+        const data = await response.json();
+
+        // serverul a adunat like-ul la totalul tuturor: afisam totalul real
+        if (data && data.ok && typeof data.count === 'number') {
+          serverLikes[key] = data.count;
+          serverLikesLoaded = true;
+          applyServerLikes(reviews);
+          syncLikeCountsInDom();
+        }
+      } catch (error) {
+        console.warn('Could not send like.', error);
+      } finally {
+        pendingLikes--;
+      }
     }
+
+    setInterval(refreshLikesInPlace, 10000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) refreshLikesInPlace();
+    });
 
     // id stabil: acelasi pentru o recenzie locala si pentru randul ei din Sheet
     function stableId(review) {
@@ -1180,7 +1249,5 @@
     loadReviewsFromGoogleSheets();
     loadServerLikes();
   </script>
-
 </body>
-
 </html>
